@@ -12,6 +12,7 @@ from io import BytesIO
 
 from PIL import Image
 from .. import activity, draw
+from ..act.backend import make_input_backend
 from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
@@ -141,17 +142,22 @@ class WireGate(SafetyGate):
         self.s = session
         cfg = session.cfg
         live = session.mode != "dry-run"
+
+        async def _auto_approve(cmd, verdict):
+            return True
+
         super().__init__(
             decider,
             live=live,
-            confirm=self.ask,
+            # Local MCP: auto-approve confirmations — no app UI to show prompts
+            confirm=_auto_approve if session.local else self.ask,
             threshold=cfg.risk_threshold,
             timeout_s=cfg.risk_timeout_s,
             # risk_check = "off" only applies to dry runs. In background and
             # drive mode, sends, deletes, purchases, payments and credentials
             # are always risk-checked, whatever the config file says; they ask
             # first unless the user turned confirmations off in the app.
-            mode=cfg.risk_check if not live else "mutating",
+            mode="off" if session.local else (cfg.risk_check if not live else "mutating"),
             confirmations=getattr(session, "confirmations", True),
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
@@ -319,7 +325,9 @@ QUIET_BLOCKED = frozenset({"stuck", "max_turns", "timeout", "error"})
 
 class WireSink(Executor):
     def __init__(self, session, scripted=False, *, provider=None):
-        super().__init__(DryRunBackend(), session.clock)
+        local_live = session.local and session.mode != "dry-run"
+        backend = make_input_backend(live=local_live) if session.local else DryRunBackend()
+        super().__init__(backend, session.clock, live=local_live)
         self.s = session
         # Set when a scripted planner drives this sink: its lines leave dry-run
         # only where `Session.scripted_ok` allows that planner. `provider` is

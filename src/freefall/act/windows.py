@@ -201,6 +201,22 @@ class WindowsBackend:
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
         self._user32.SendInput.restype = wintypes.UINT
+        self._focus_app = None
+
+    def _ensure_foreground(self, x: float, y: float) -> None:
+        """Activate the window at (x, y) so SendInput keystrokes reach it."""
+        if self._focus_app is None:
+            from .focus import WindowsFrontApp
+            self._focus_app = WindowsFrontApp()
+        result = self._focus_app.window_at(x, y)
+        if result is None:
+            return
+        win, pid = result
+        front = self._focus_app.front_window()
+        if front and front[0] == win:
+            return
+        self._focus_app.activate_window(win, pid)
+        time.sleep(0.05)
 
     def _dispatch(self, inputs: list[INPUT]) -> None:
         if not inputs:
@@ -244,6 +260,10 @@ class WindowsBackend:
             # Mouse down/up and scroll act at the cursor: position it first when
             # the event carries coordinates, matching QuartzBackend's placement.
             if e.x is not None and e.y is not None:
+                # Local MCP: activate the window at the click point so subsequent
+                # keystrokes (type, press) reach it instead of the calling app.
+                if e.kind == "mouse_down":
+                    self._ensure_foreground(e.x, e.y)
                 inputs += self._move_inputs(e.x, e.y)
             if e.kind == "mouse_down":
                 if e.button not in BUTTON_DOWN:

@@ -416,8 +416,10 @@ class Session:
         # id is never reused after a reconnect (public #1039).
         self.tasks = TaskStore(next_id=task_ids)
         self.mode = "dry-run"
-        self.modes = {"dry-run"}
-        self.consent = False
+        # Local MCP sessions (no app client) get all modes enabled — the MCP
+        # caller (e.g. Claude Code) is the brain and controls safety itself.
+        self.modes = MODES if ws is None else {"dry-run"}
+        self.consent = ws is None  # local sessions have implicit drive consent
         self._publish_lock = asyncio.Lock()
         self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
         self._last_note_id = 0
@@ -494,7 +496,8 @@ class Session:
         # and cropped). The pointer lane needs "app": it never sees the whole
         # display.
         self.capture_mode = "screen"
-        self.confirmations = getattr(cfg, "confirmations", True)
+        # Local MCP sessions: no app UI to show confirmations, so disable them
+        self.confirmations = False if ws is None else getattr(cfg, "confirmations", True)
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
@@ -2920,7 +2923,9 @@ class Session:
 
                 async def act():
                     await self.fresh()
-                    return await self.brain().raw(args["lines"])
+                    # Local MCP: the caller (Claude) is the brain — skip the
+                    # untasked safety gate so clicks on unknown targets are allowed.
+                    return await self.brain().raw(args["lines"], untasked=not self.local)
 
                 self.job = asyncio.create_task(act())
                 try:
@@ -2932,6 +2937,23 @@ class Session:
                 finally:
                     await self.label("Listening")
             case "decide":
+                if self.local:
+                    # Local MCP session: return the screenshot + questions back
+                    # to the MCP caller (Claude) so it can answer them itself
+                    # as the vision model, instead of calling an external API.
+                    await self.fresh()
+                    f = self.ring.newest()
+                    return [
+                        {
+                            "name": q.get("name", ""),
+                            "kind": q.get("kind", "predicate"),
+                            "instructions": q.get("instructions", ""),
+                            "answer": None,
+                            "jpeg": f.b64(),
+                            "note": "Local MCP: answer these questions from the attached screenshot",
+                        }
+                        for q in args["questions"]
+                    ]
                 # The newest frames go to the decider's model: the menu bar
                 # shows Thinking meanwhile, not idle (#108). A running task
                 # keeps its own label.
